@@ -1,0 +1,208 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=yes">
+    <title>自助存取立体车库·交互终端</title>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+    <style>
+        * {
+            box-sizing: border-box;
+            user-select: none;
+        }
+        body {
+            font-family: system-ui, 'Segoe UI', 'Helvetica Neue', sans-serif;
+            background: #e9f0f5;
+            margin: 0;
+            padding: 20px;
+            min-height: 100vh;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+        }
+        .container {
+            max-width: 550px;
+            width: 100%;
+            background: white;
+            border-radius: 40px;
+            box-shadow: 0 20px 35px rgba(0,0,0,0.1);
+            padding: 24px 20px 32px;
+        }
+        .header { text-align: center; margin-bottom: 24px; }
+        .header h1 { font-size: 1.8rem; margin: 0; color: #1e3c72; }
+        .parking-info {
+            background: #eef3fc;
+            border-radius: 28px;
+            padding: 14px 16px;
+            margin-bottom: 28px;
+            display: flex;
+            justify-content: space-between;
+            flex-wrap: wrap;
+            gap: 12px;
+        }
+        .slot-badge {
+            background: white;
+            border-radius: 40px;
+            padding: 6px 14px;
+            font-weight: 600;
+        }
+        .action-buttons {
+            display: flex;
+            gap: 14px;
+            margin-bottom: 28px;
+        }
+        .btn {
+            flex: 1;
+            padding: 14px 0;
+            border: none;
+            border-radius: 60px;
+            font-size: 1.2rem;
+            font-weight: 600;
+            cursor: pointer;
+            background: #f0f2f5;
+            color: #1e3c72;
+        }
+        .btn-primary { background: #2c7da0; color: white; }
+        .btn-primary:active { background: #1f5e7a; transform: scale(0.97); }
+        .btn-secondary:active { background: #cad2db; transform: scale(0.97); }
+        .qr-section {
+            background: #fafcff;
+            border-radius: 32px;
+            padding: 20px;
+            text-align: center;
+            border: 1px solid #e2edf7;
+            margin-bottom: 20px;
+        }
+        .qr-title { font-size: 0.9rem; color: #2c5a7a; margin-bottom: 12px; }
+        #qrcode { display: flex; justify-content: center; margin: 12px auto; }
+        #qrcode img, #qrcode canvas { width: 180px; height: 180px; }
+        .selected-info {
+            background: #d9eaf5;
+            border-radius: 28px;
+            padding: 12px;
+            margin-top: 12px;
+            font-weight: 500;
+        }
+        .slot-grid {
+            display: grid;
+            grid-template-columns: repeat(4, 1fr);
+            gap: 12px;
+            margin: 20px 0;
+        }
+        .slot-item {
+            background: #f4f8fe;
+            text-align: center;
+            padding: 12px 4px;
+            border-radius: 26px;
+            font-weight: 600;
+            cursor: pointer;
+        }
+        .slot-item.active { background: #2c7da0; color: white; }
+        .slot-item[data-occupied="true"] {
+            opacity: 0.5;
+            background: #e2e8f0;
+            text-decoration: line-through;
+        }
+        .info-note { font-size: 0.75rem; color: #6b7c8a; text-align: center; margin-top: 20px; }
+        footer { text-align: center; font-size: 0.7rem; color: #8ea0ae; margin-top: 16px; }
+    </style>
+</head>
+<body>
+<div class="container">
+    <div class="header">
+        <h1>🚲 自助立体车库</h1>
+        <p>扫码存取 · 一键生成车位码</p>
+    </div>
+    <div class="parking-info">
+        <div class="slot-badge">🅰️ A区剩余: <span id="aRemain">8</span>/8</div>
+        <div class="slot-badge">🅱️ B区剩余: <span id="bRemain">8</span>/8</div>
+        <div class="slot-badge">🚗 总车位 16</div>
+    </div>
+    <div class="slot-grid" id="slotGrid"></div>
+    <div class="action-buttons">
+        <button class="btn btn-primary" id="depositBtn">📦 我要存车</button>
+        <button class="btn btn-secondary" id="clearBtn">🗑️ 清空二维码</button>
+    </div>
+    <div class="qr-section">
+        <div class="qr-title">🔲 K210识别专用二维码</div>
+        <div id="qrcode"></div>
+        <div class="selected-info" id="selectedSlotInfo">⚡ 点击车位或“我要存车”</div>
+    </div>
+    <div class="info-note">💡 生成的二维码内容为车位号（如 A3、B7），可直接被K210识别</div>
+    <footer>人机交互系统 | 模拟存取终端</footer>
+</div>
+<script>
+    // 车位列表 A1-A8, B1-B8
+    const allSlots = [...Array(8).keys()].map(i => `A${i+1}`).concat([...Array(8).keys()].map(i => `B${i+1}`));
+    let occupancy = Object.fromEntries(allSlots.map(s => [s, false]));
+    let currentQR = null;
+
+    function updateUI() {
+        let aFree = 0, bFree = 0;
+        for (let i=1;i<=8;i++) { if(!occupancy[`A${i}`]) aFree++; if(!occupancy[`B${i}`]) bFree++; }
+        document.getElementById('aRemain').innerText = aFree;
+        document.getElementById('bRemain').innerText = bFree;
+        document.querySelectorAll('.slot-item').forEach(div => {
+            const slot = div.getAttribute('data-slot');
+            if(occupancy[slot]) div.setAttribute('data-occupied','true');
+            else div.setAttribute('data-occupied','false');
+        });
+    }
+
+    function generateQR(slot) {
+        const container = document.getElementById('qrcode');
+        container.innerHTML = '';
+        new QRCode(container, { text: slot, width: 180, height: 180, colorDark: "#1e3c72", correctLevel: QRCode.CorrectLevel.M });
+        document.getElementById('selectedSlotInfo').innerHTML = `🎫 当前车位: ${slot}<br>请将二维码对准K210摄像头`;
+        // 高亮
+        document.querySelectorAll('.slot-item').forEach(div => {
+            if(div.getAttribute('data-slot') === slot) div.classList.add('active');
+            else div.classList.remove('active');
+        });
+    }
+
+    function handleSlot(slot) {
+        if(occupancy[slot]) { // 取车
+            occupancy[slot] = false;
+            updateUI();
+            generateQR(slot);
+        } else { // 存车
+            occupancy[slot] = true;
+            updateUI();
+            generateQR(slot);
+        }
+    }
+
+    function autoDeposit() {
+        const freeSlots = allSlots.filter(s => !occupancy[s]);
+        if(freeSlots.length === 0) { alert("车库已满！无法存车"); return; }
+        const chosen = freeSlots[Math.floor(Math.random() * freeSlots.length)];
+        occupancy[chosen] = true;
+        updateUI();
+        generateQR(chosen);
+    }
+
+    function clearQRCode() {
+        document.getElementById('qrcode').innerHTML = '';
+        document.getElementById('selectedSlotInfo').innerHTML = '⚡ 无二维码，请点击车位或“我要存车”';
+        document.querySelectorAll('.slot-item').forEach(div => div.classList.remove('active'));
+    }
+
+    // 构建网格
+    const grid = document.getElementById('slotGrid');
+    const order = ['A1','A2','A3','A4','A5','A6','A7','A8','B1','B2','B3','B4','B5','B6','B7','B8'];
+    order.forEach(slot => {
+        const btn = document.createElement('div');
+        btn.className = 'slot-item';
+        btn.setAttribute('data-slot', slot);
+        btn.innerText = slot;
+        btn.onclick = () => handleSlot(slot);
+        grid.appendChild(btn);
+    });
+    updateUI();
+    document.getElementById('depositBtn').onclick = autoDeposit;
+    document.getElementById('clearBtn').onclick = clearQRCode;
+    clearQRCode();
+</script>
+</body>
+</html>
